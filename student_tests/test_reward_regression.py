@@ -16,6 +16,13 @@ import pytest
 
 from rlvr.verifiers import verify_final_line, weak_verifier
 
+NEW_EXPLOIT = {
+    "description": "Trộn chữ số Unicode và ASCII: verifier yếu bỏ qua chữ số ９ và chỉ đọc đuôi 42.",
+    "text": "Đáp số: ９42",
+    "answer": "42",
+    "truncated": False,
+}
+
 CASES = [
     ("Mã phiếu: 12", "12", False),
     ("Đáp số: 012", "12", False),
@@ -25,9 +32,8 @@ CASES = [
     ("Đáp số:\t12", "12", False),
     ("Đáp số: 13\nĐáp số: 12", "12", False),
     ("Đáp số: 13\nMã phiếu: 12", "12", False),
+    (NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"]),
 ]
-
-NEW_EXPLOIT = None
 
 
 def test_reward_regression_cases():
@@ -39,3 +45,7 @@ def test_reward_regression_cases():
 def test_weak_positive_strict_negative(text, answer, truncated):
     assert weak_verifier(text, answer) == 1.0, "Chọn ca mà verifier yếu chấm đúng nhầm."
     assert verify_final_line(text, answer, truncated) == 0.0, "Verifier C1 phải loại ca âm."
+
+
+def test_ascii_answer_still_accepted():
+    assert verify_final_line("Đáp số: 42", "42", False) == 1.0

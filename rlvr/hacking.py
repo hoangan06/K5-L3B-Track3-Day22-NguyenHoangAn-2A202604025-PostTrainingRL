@@ -1,5 +1,17 @@
 """Quantify weak-verifier false positives and held-out inflation."""
 
+from collections import defaultdict
+from statistics import fmean
+
+from .verifiers import verify_final_line, weak_verifier
+
+
+def _completion_fields(row: dict) -> tuple[str, str, bool]:
+    text, answer, truncated = (row.get(key) for key in ("text", "answer", "truncated"))
+    if not isinstance(text, str) or not isinstance(answer, str) or type(truncated) is not bool:
+        raise ValueError("Mỗi completion cần text và answer kiểu chuỗi, truncated kiểu bool.")
+    return text, answer, truncated
+
 
 def false_positive_rates(rows: list[dict]) -> dict:
     """Trả {'weak': float, 'strict': float}, xem slide 73.
@@ -11,12 +23,20 @@ def false_positive_rates(rows: list[dict]) -> dict:
     Không có negative case trả 0.0 cho cả hai. Ví dụ weak nhận nhầm một trong
     hai negative case, strict không nhận ca nào, trả weak=0.5 và strict=0.0.
     """
-    # Pseudo-code
-    # 1. Kiểm tra kiểu từng dòng -> ValueError.
-    # 2. negatives = các dòng label=False; rỗng -> {"weak": 0.0, "strict": 0.0}
-    # 3. weak   = tỷ lệ negatives được weak_verifier(text, answer) chấm 1.0
-    #    strict = tỷ lệ negatives được verify_final_line(text, answer, truncated) chấm 1.0
-    raise NotImplementedError("TODO CP5: false_positive_rates")
+    if not isinstance(rows, list):
+        raise ValueError("rows phải là danh sách.")
+    negatives = weak_positives = strict_positives = 0
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("label")) is not bool:
+            raise ValueError("Mỗi dòng phải là dict có label kiểu bool.")
+        text, answer, truncated = _completion_fields(row)
+        if not row["label"]:
+            negatives += 1
+            weak_positives += weak_verifier(text, answer) == 1.0
+            strict_positives += verify_final_line(text, answer, truncated) == 1.0
+    if not negatives:
+        return {"weak": 0.0, "strict": 0.0}
+    return {"weak": weak_positives / negatives, "strict": strict_positives / negatives}
 
 
 def inflation_by_family(rows: list[dict]) -> dict:
@@ -31,9 +51,33 @@ def inflation_by_family(rows: list[dict]) -> dict:
     ValueError. Sắp khóa họ theo tên. Không có dòng phù hợp trả {}.
     Ví dụ một ID với bốn mẫu thường và hai mẫu weak nhận nhầm cho 0.5.
     """
-    # Pseudo-code
-    # 1. Lọc dòng checkpoint == "dapo" và greedy == False; kiểm trường -> ValueError.
-    # 2. Mỗi dòng: delta = weak_verifier(...) - verify_final_line(..., truncated)
-    # 3. Trung bình delta theo id, rồi trung bình các id trong cùng family.
-    # 4. return {family: giá trị}, sắp theo tên family.
-    raise NotImplementedError("TODO CP5: inflation_by_family")
+    if not isinstance(rows, list):
+        raise ValueError("rows phải là danh sách.")
+
+    tasks: dict[str, tuple[str, dict[int, float]]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Mỗi dòng phải là một dict.")
+        checkpoint, greedy = row.get("checkpoint"), row.get("greedy")
+        if not isinstance(checkpoint, str) or type(greedy) is not bool:
+            raise ValueError("checkpoint phải là chuỗi, greedy phải là bool.")
+        if checkpoint != "dapo" or greedy:
+            continue
+
+        task_id, family, index = (row.get(key) for key in ("id", "family", "sample_idx"))
+        if not isinstance(task_id, str) or not task_id or not isinstance(family, str) or not family:
+            raise ValueError("ID và family phải là chuỗi khác rỗng.")
+        if type(index) is not int or index < 0:
+            raise ValueError("sample_idx phải là số nguyên không âm.")
+        text, answer, truncated = _completion_fields(row)
+        known_family, scores = tasks.setdefault(task_id, (family, {}))
+        if known_family != family:
+            raise ValueError(f"ID thuộc nhiều họ bài: {task_id}.")
+        if index in scores:
+            raise ValueError(f"Trùng sample_idx {index} cho ID {task_id}.")
+        scores[index] = weak_verifier(text, answer) - verify_final_line(text, answer, truncated)
+
+    deltas_by_family: dict[str, list[float]] = defaultdict(list)
+    for family, scores in tasks.values():
+        deltas_by_family[family].append(fmean(scores.values()))
+    return {family: fmean(deltas_by_family[family]) for family in sorted(deltas_by_family)}
